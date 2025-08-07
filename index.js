@@ -1,206 +1,93 @@
+const { Client, GatewayIntentBits, Partials, ActionRowBuilder, SelectMenuBuilder, PermissionFlagsBits, ChannelType } = require('discord.js');
 require('dotenv').config();
-const { Client, GatewayIntentBits, Partials, Collection, PermissionsBitField, REST, Routes } = require('discord.js');
-const sqlite3 = require('sqlite3').verbose();
 
 const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent
-  ],
-  partials: [Partials.Channel]
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+    partials: [Partials.Channel]
 });
 
-// Veritabanı
-const db = new sqlite3.Database('./database.sqlite', (err) => {
-  if (err) console.error('DB connection error:', err);
-  else console.log('SQLite DB connected.');
-});
+const guildId = process.env.GUILD_ID;
+const supportRoleId = process.env.SUPPORT_ROLE_ID;
 
-// Tablo oluştur
-db.serialize(() => {
-  db.run(`CREATE TABLE IF NOT EXISTS registrations (
-    userId TEXT PRIMARY KEY,
-    steam TEXT,
-    profile TEXT,
-    age INTEGER,
-    nick TEXT
-  )`);
-  db.run(`CREATE TABLE IF NOT EXISTS tickets (
-    channelId TEXT PRIMARY KEY,
-    userId TEXT
-  )`);
-});
-
-// Komutlar koleksiyonu
-client.commands = new Collection();
-
-// Slash komut tanımları
-const commands = [
-  {
-    name: 'register',
-    description: 'Kayıt ol - Steam, Profil, Yaş ve Nick',
-    options: [
-      { name: 'steam', type: 3, description: 'Steam ID veya URL', required: true },
-      { name: 'profile', type: 3, description: 'Profil URL veya açıklama', required: true },
-      { name: 'age', type: 4, description: 'Yaşınız', required: true },
-      { name: 'nick', type: 3, description: 'İstediğiniz nick', required: true },
-    ]
-  },
-  {
-    name: 'ticket',
-    description: 'Ticket oluştur'
-  },
-  {
-    name: 'close',
-    description: 'Ticket kapat',
-    options: [
-      { name: 'channel', type: 7, description: 'Ticket kanalı', required: false }
-    ]
-  },
-  {
-    name: 'kick',
-    description: 'Kullanıcıyı at',
-    options: [
-      { name: 'user', type: 6, description: 'Atılacak kullanıcı', required: true }
-    ]
-  },
-  {
-    name: 'ban',
-    description: 'Kullanıcıyı banla',
-    options: [
-      { name: 'user', type: 6, description: 'Banlanacak kullanıcı', required: true }
-    ]
-  }
-];
-
-// Komutları Discord’a kayıt et
-client.once('ready', async () => {
-  console.log(`Bot hazır! Giriş yapan kullanıcı: ${client.user.tag}`);
-
-  const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
-  try {
-    await rest.put(
-      Routes.applicationCommands(client.user.id),
-      { body: commands }
-    );
-    console.log('Slash komutları yüklendi.');
-  } catch (error) {
-    console.error(error);
-  }
+client.once('ready', () => {
+    console.log(`${client.user.tag} is ready!`);
 });
 
 client.on('interactionCreate', async interaction => {
-  if (!interaction.isChatInputCommand()) return;
+    if (!interaction.isStringSelectMenu()) return;
 
-  const { commandName } = interaction;
+    if (interaction.customId === 'select_support_category') {
+        const selected = interaction.values[0];
 
-  // Register komutu
-  if (commandName === 'register') {
-    const steam = interaction.options.getString('steam');
-    const profile = interaction.options.getString('profile');
-    const age = interaction.options.getInteger('age');
-    const nick = interaction.options.getString('nick');
+        // Ticket kanal adı örneği
+        const channelName = `ticket-${interaction.user.username.toLowerCase()}`;
 
-    db.run(
-      `INSERT OR REPLACE INTO registrations (userId, steam, profile, age, nick) VALUES (?, ?, ?, ?, ?)`,
-      [interaction.user.id, steam, profile, age, nick],
-      (err) => {
-        if (err) {
-          interaction.reply({ content: 'Kayıt sırasında hata oluştu.', ephemeral: true });
-          console.error(err);
-        } else {
-          interaction.reply({ content: `Başarıyla kayıt oldunuz!\nSteam: ${steam}\nProfil: ${profile}\nYaş: ${age}\nNick: ${nick}`, ephemeral: true });
+        // Aynı isimde ticket var mı kontrol et
+        const existingChannel = interaction.guild.channels.cache.find(c => c.name === channelName);
+        if (existingChannel) {
+            return interaction.reply({ content: `Zaten bir ticketın var: ${existingChannel}`, ephemeral: true });
         }
-      }
-    );
-  }
 
-  // Ticket aç
-  else if (commandName === 'ticket') {
-    // Ticket zaten varsa engelle
-    db.get(`SELECT * FROM tickets WHERE userId = ?`, [interaction.user.id], async (err, row) => {
-      if (err) {
-        return interaction.reply({ content: 'Hata oluştu.', ephemeral: true });
-      }
-      if (row) {
-        return interaction.reply({ content: `Zaten bir ticketınız var: <#${row.channelId}>`, ephemeral: true });
-      }
+        // Ticket kanalı oluştur
+        const channel = await interaction.guild.channels.create({
+            name: channelName,
+            type: ChannelType.GuildText,
+            permissionOverwrites: [
+                {
+                    id: interaction.guild.id,
+                    deny: [PermissionFlagsBits.ViewChannel],
+                },
+                {
+                    id: interaction.user.id,
+                    allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+                },
+                {
+                    id: supportRoleId,
+                    allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+                }
+            ],
+            reason: `Ticket açıldı: ${selected} - ${interaction.user.tag}`
+        });
 
-      // Yeni ticket kanalı oluştur
-      const guild = interaction.guild;
-      const channel = await guild.channels.create({
-        name: `ticket-${interaction.user.username}`,
-        type: 0, // GUILD_TEXT
-        permissionOverwrites: [
-          {
-            id: guild.roles.everyone.id,
-            deny: [PermissionsBitField.Flags.ViewChannel]
-          },
-          {
-            id: interaction.user.id,
-            allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages]
-          }
-        ]
-      });
+        await interaction.reply({ content: `Ticket kanalı oluşturuldu: ${channel}`, ephemeral: true });
 
-      // DB'ye kayıt et
-      db.run(`INSERT INTO tickets (channelId, userId) VALUES (?, ?)`, [channel.id, interaction.user.id]);
-
-      channel.send(`Merhaba ${interaction.user}, ticket açtınız! Yetkililer en kısa sürede ilgilenecektir.`);
-      interaction.reply({ content: `Ticket açıldı: ${channel}`, ephemeral: true });
-    });
-  }
-
-  // Ticket kapat
-  else if (commandName === 'close') {
-    const targetChannel = interaction.options.getChannel('channel') || interaction.channel;
-    db.get(`SELECT * FROM tickets WHERE channelId = ?`, [targetChannel.id], async (err, row) => {
-      if (err) {
-        return interaction.reply({ content: 'Hata oluştu.', ephemeral: true });
-      }
-      if (!row) {
-        return interaction.reply({ content: 'Bu kanal bir ticket kanalı değil.', ephemeral: true });
-      }
-
-      await targetChannel.delete();
-      db.run(`DELETE FROM tickets WHERE channelId = ?`, [targetChannel.id]);
-      if (interaction.channel.id !== targetChannel.id) {
-        interaction.reply({ content: 'Ticket kapatıldı.', ephemeral: true });
-      }
-    });
-  }
-
-  // Kick komutu
-  else if (commandName === 'kick') {
-    if (!interaction.member.permissions.has(PermissionsBitField.Flags.KickMembers)) {
-      return interaction.reply({ content: 'Bunu yapmaya yetkin yok.', ephemeral: true });
+        channel.send(`Merhaba ${interaction.user}, destek talebiniz alınmıştır. Kategoriniz: **${selected}**`);
     }
-    const user = interaction.options.getUser('user');
-    const member = interaction.guild.members.cache.get(user.id);
-    if (!member) return interaction.reply({ content: 'Kullanıcı bulunamadı.', ephemeral: true });
+});
 
-    member.kick().then(() => {
-      interaction.reply({ content: `${user.tag} sunucudan atıldı.` });
-    }).catch(() => {
-      interaction.reply({ content: 'Atma işlemi başarısız.' });
-    });
-  }
+client.on('messageCreate', async message => {
+    if (message.content === '!ticket' && message.guild) {
+        const selectMenu = new SelectMenuBuilder()
+            .setCustomId('select_support_category')
+            .setPlaceholder('Lütfen destek talebi nedeninizi seçiniz.')
+            .addOptions([
+                {
+                    label: 'Satın Alım',
+                    description: 'Küçük skin veya yetki alımı için.',
+                    value: 'Satın Alım',
+                    emoji: '🌟'
+                },
+                {
+                    label: 'Bug & Şikayet Bildir',
+                    description: 'Bug veya Şikayet bildirmek için.',
+                    value: 'Bug & Şikayet Bildir',
+                    emoji: '🛠️'
+                },
+                {
+                    label: 'Diğer',
+                    description: 'Diğer sebeplerden dolayı ticket açıyorsanız.',
+                    value: 'Diğer',
+                    emoji: '❓'
+                }
+            ]);
 
-  // Ban komutu
-  else if (commandName === 'ban') {
-    if (!interaction.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
-      return interaction.reply({ content: 'Bunu yapmaya yetkin yok.', ephemeral: true });
+        const row = new ActionRowBuilder().addComponents(selectMenu);
+
+        message.channel.send({
+            content: '**NOVA JB - DESTEK SISTEMI**\n\n👋 **Merhaba!** Aşağıdan ihtiyacın olan destek kategorisini seçerek bize ulaşabilirsin.\n\n📌 **Ticket Kuralları:**\n🔒 Yanlış kategoriye açılan talepler kapatılır\n🎯 Yetkililere etiket atma',
+            components: [row]
+        });
     }
-    const user = interaction.options.getUser('user');
-
-    interaction.guild.members.ban(user.id).then(() => {
-      interaction.reply({ content: `${user.tag} banlandı.` });
-    }).catch(() => {
-      interaction.reply({ content: 'Banlama işlemi başarısız.' });
-    });
-  }
 });
 
 client.login(process.env.TOKEN);
