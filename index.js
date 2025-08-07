@@ -1,168 +1,206 @@
 require('dotenv').config();
-const { Client, GatewayIntentBits, PermissionsBitField, SlashCommandBuilder, Routes, REST, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType } = require('discord.js');
-const db = require('./db');
+const { Client, GatewayIntentBits, Partials, Collection, PermissionsBitField, REST, Routes } = require('discord.js');
+const sqlite3 = require('sqlite3').verbose();
 
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildMembers
-  ]
+    GatewayIntentBits.MessageContent
+  ],
+  partials: [Partials.Channel]
 });
 
-client.once('ready', () => {
-  console.log(`🤖 Bot aktif: ${client.user.tag}`);
+// Veritabanı
+const db = new sqlite3.Database('./database.sqlite', (err) => {
+  if (err) console.error('DB connection error:', err);
+  else console.log('SQLite DB connected.');
 });
 
-// Slash komutları kaydı
+// Tablo oluştur
+db.serialize(() => {
+  db.run(`CREATE TABLE IF NOT EXISTS registrations (
+    userId TEXT PRIMARY KEY,
+    steam TEXT,
+    profile TEXT,
+    age INTEGER,
+    nick TEXT
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS tickets (
+    channelId TEXT PRIMARY KEY,
+    userId TEXT
+  )`);
+});
+
+// Komutlar koleksiyonu
+client.commands = new Collection();
+
+// Slash komut tanımları
 const commands = [
-  new SlashCommandBuilder()
-    .setName('kayıt')
-    .setDescription('Kullanıcıyı kayıt eder')
-    .addUserOption(opt => opt.setName('kullanici').setDescription('Kayıt edilecek kişi').setRequired(true))
-    .addStringOption(opt => opt.setName('steam').setDescription('Steam profili').setRequired(true))
-    .addStringOption(opt => opt.setName('isim').setDescription('İsim').setRequired(true))
-    .addStringOption(opt => opt.setName('yas').setDescription('Yaş').setRequired(true))
-    .addStringOption(opt => opt.setName('nick').setDescription('Nick').setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName('kick')
-    .setDescription('Bir kullanıcıyı sunucudan atar')
-    .addUserOption(opt => opt.setName('kullanici').setDescription('Atılacak kişi').setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName('ban')
-    .setDescription('Bir kullanıcıyı sunucudan banlar')
-    .addUserOption(opt => opt.setName('kullanici').setDescription('Banlanacak kişi').setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName('unban')
-    .setDescription('Bir kullanıcının banını kaldırır')
-    .addStringOption(opt => opt.setName('tag').setDescription('KullanıcıTag: isim#1234').setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName('ticket-panel')
-    .setDescription('Ticket paneli kurar'),
-
-  new SlashCommandBuilder()
-    .setName('kayıtlar')
-    .setDescription('Tüm kayıtlı kullanıcıları listeler (admin)')
+  {
+    name: 'register',
+    description: 'Kayıt ol - Steam, Profil, Yaş ve Nick',
+    options: [
+      { name: 'steam', type: 3, description: 'Steam ID veya URL', required: true },
+      { name: 'profile', type: 3, description: 'Profil URL veya açıklama', required: true },
+      { name: 'age', type: 4, description: 'Yaşınız', required: true },
+      { name: 'nick', type: 3, description: 'İstediğiniz nick', required: true },
+    ]
+  },
+  {
+    name: 'ticket',
+    description: 'Ticket oluştur'
+  },
+  {
+    name: 'close',
+    description: 'Ticket kapat',
+    options: [
+      { name: 'channel', type: 7, description: 'Ticket kanalı', required: false }
+    ]
+  },
+  {
+    name: 'kick',
+    description: 'Kullanıcıyı at',
+    options: [
+      { name: 'user', type: 6, description: 'Atılacak kullanıcı', required: true }
+    ]
+  },
+  {
+    name: 'ban',
+    description: 'Kullanıcıyı banla',
+    options: [
+      { name: 'user', type: 6, description: 'Banlanacak kullanıcı', required: true }
+    ]
+  }
 ];
 
-const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
+// Komutları Discord’a kayıt et
+client.once('ready', async () => {
+  console.log(`Bot hazır! Giriş yapan kullanıcı: ${client.user.tag}`);
 
-client.on('ready', async () => {
+  const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
   try {
     await rest.put(
       Routes.applicationCommands(client.user.id),
       { body: commands }
     );
-    console.log('✅ Slash komutları yüklendi.');
-  } catch (e) {
-    console.error('❌ Komut yüklenemedi:', e);
+    console.log('Slash komutları yüklendi.');
+  } catch (error) {
+    console.error(error);
   }
 });
 
-// Slash komutları
 client.on('interactionCreate', async interaction => {
   if (!interaction.isChatInputCommand()) return;
 
   const { commandName } = interaction;
 
-  // /kayıt
-  if (commandName === 'kayıt') {
-    const member = interaction.options.getUser('kullanici');
-    const guildMember = await interaction.guild.members.fetch(member.id);
+  // Register komutu
+  if (commandName === 'register') {
     const steam = interaction.options.getString('steam');
-    const isim = interaction.options.getString('isim');
-    const yas = interaction.options.getString('yas');
+    const profile = interaction.options.getString('profile');
+    const age = interaction.options.getInteger('age');
     const nick = interaction.options.getString('nick');
 
-    try {
-      await guildMember.setNickname(`${isim} | ${yas}`);
-      const rol = interaction.guild.roles.cache.find(r => r.name === "Kayıtlı");
-      if (rol) await guildMember.roles.add(rol);
-
-      db.kullaniciKaydet(member.id, steam, isim, yas, nick);
-
-      const embed = new EmbedBuilder()
-        .setTitle('✅ Kayıt Başarılı')
-        .addFields(
-          { name: 'Kullanıcı', value: `<@${member.id}>`, inline: true },
-          { name: 'Steam', value: steam },
-          { name: 'İsim', value: isim, inline: true },
-          { name: 'Yaş', value: yas, inline: true },
-          { name: 'Nick', value: nick }
-        )
-        .setColor(0x2ecc71)
-        .setTimestamp();
-
-      interaction.reply({ embeds: [embed] });
-    } catch (err) {
-      console.error(err);
-      interaction.reply({ content: '❌ Kayıt başarısız oldu.', ephemeral: true });
-    }
-  }
-
-  // /kick
-  if (commandName === 'kick') {
-    if (!interaction.member.permissions.has(PermissionsBitField.Flags.KickMembers))
-      return interaction.reply({ content: '❌ Yetkin yok.', ephemeral: true });
-
-    const member = interaction.options.getUser('kullanici');
-    const guildMember = await interaction.guild.members.fetch(member.id);
-    await guildMember.kick();
-    interaction.reply(`🚪 ${member.tag} sunucudan atıldı.`);
-  }
-
-  // /ban
-  if (commandName === 'ban') {
-    if (!interaction.member.permissions.has(PermissionsBitField.Flags.BanMembers))
-      return interaction.reply({ content: '❌ Yetkin yok.', ephemeral: true });
-
-    const member = interaction.options.getUser('kullanici');
-    const guildMember = await interaction.guild.members.fetch(member.id);
-    await guildMember.ban();
-    interaction.reply(`🔨 ${member.tag} sunucudan banlandı.`);
-  }
-
-  // /unban
-  if (commandName === 'unban') {
-    if (!interaction.member.permissions.has(PermissionsBitField.Flags.BanMembers))
-      return interaction.reply({ content: '❌ Yetkin yok.', ephemeral: true });
-
-    const tag = interaction.options.getString('tag');
-    const [name, discrim] = tag.split('#');
-    const bans = await interaction.guild.bans.fetch();
-    const user = bans.find(u => u.user.username === name && u.user.discriminator === discrim);
-    if (!user) return interaction.reply('Kullanıcı bulunamadı.');
-
-    await interaction.guild.members.unban(user.user.id);
-    interaction.reply(`✅ ${user.user.tag} unbanlandı.`);
-  }
-
-  // /ticket-panel
-  if (commandName === 'ticket-panel') {
-    const buton = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId('ticket_ac')
-        .setLabel('🎫 Ticket Aç')
-        .setStyle(ButtonStyle.Primary)
+    db.run(
+      `INSERT OR REPLACE INTO registrations (userId, steam, profile, age, nick) VALUES (?, ?, ?, ?, ?)`,
+      [interaction.user.id, steam, profile, age, nick],
+      (err) => {
+        if (err) {
+          interaction.reply({ content: 'Kayıt sırasında hata oluştu.', ephemeral: true });
+          console.error(err);
+        } else {
+          interaction.reply({ content: `Başarıyla kayıt oldunuz!\nSteam: ${steam}\nProfil: ${profile}\nYaş: ${age}\nNick: ${nick}`, ephemeral: true });
+        }
+      }
     );
-
-    const embed = new EmbedBuilder()
-      .setTitle('🎫 Destek Sistemi')
-      .setDescription('Aşağıdaki butona tıklayarak ticket açabilirsin.')
-      .setColor(0x00b0f4);
-
-    await interaction.reply({ embeds: [embed], components: [buton] });
   }
 
-  // /kayıtlar
-  if (commandName === 'kayıtlar') {
-    if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator))
-      return interaction.reply({ content: '❌ Bu komut sadece yöneticilere özel.', ephemeral: true });
+  // Ticket aç
+  else if (commandName === 'ticket') {
+    // Ticket zaten varsa engelle
+    db.get(`SELECT * FROM tickets WHERE userId = ?`, [interaction.user.id], async (err, row) => {
+      if (err) {
+        return interaction.reply({ content: 'Hata oluştu.', ephemeral: true });
+      }
+      if (row) {
+        return interaction.reply({ content: `Zaten bir ticketınız var: <#${row.channelId}>`, ephemeral: true });
+      }
 
-    const kayitlar = db.tumKayitlar();
-   
+      // Yeni ticket kanalı oluştur
+      const guild = interaction.guild;
+      const channel = await guild.channels.create({
+        name: `ticket-${interaction.user.username}`,
+        type: 0, // GUILD_TEXT
+        permissionOverwrites: [
+          {
+            id: guild.roles.everyone.id,
+            deny: [PermissionsBitField.Flags.ViewChannel]
+          },
+          {
+            id: interaction.user.id,
+            allow: [PermissionsBitField.Flags.ViewChannel, PermissionsBitField.Flags.SendMessages]
+          }
+        ]
+      });
+
+      // DB'ye kayıt et
+      db.run(`INSERT INTO tickets (channelId, userId) VALUES (?, ?)`, [channel.id, interaction.user.id]);
+
+      channel.send(`Merhaba ${interaction.user}, ticket açtınız! Yetkililer en kısa sürede ilgilenecektir.`);
+      interaction.reply({ content: `Ticket açıldı: ${channel}`, ephemeral: true });
+    });
+  }
+
+  // Ticket kapat
+  else if (commandName === 'close') {
+    const targetChannel = interaction.options.getChannel('channel') || interaction.channel;
+    db.get(`SELECT * FROM tickets WHERE channelId = ?`, [targetChannel.id], async (err, row) => {
+      if (err) {
+        return interaction.reply({ content: 'Hata oluştu.', ephemeral: true });
+      }
+      if (!row) {
+        return interaction.reply({ content: 'Bu kanal bir ticket kanalı değil.', ephemeral: true });
+      }
+
+      await targetChannel.delete();
+      db.run(`DELETE FROM tickets WHERE channelId = ?`, [targetChannel.id]);
+      if (interaction.channel.id !== targetChannel.id) {
+        interaction.reply({ content: 'Ticket kapatıldı.', ephemeral: true });
+      }
+    });
+  }
+
+  // Kick komutu
+  else if (commandName === 'kick') {
+    if (!interaction.member.permissions.has(PermissionsBitField.Flags.KickMembers)) {
+      return interaction.reply({ content: 'Bunu yapmaya yetkin yok.', ephemeral: true });
+    }
+    const user = interaction.options.getUser('user');
+    const member = interaction.guild.members.cache.get(user.id);
+    if (!member) return interaction.reply({ content: 'Kullanıcı bulunamadı.', ephemeral: true });
+
+    member.kick().then(() => {
+      interaction.reply({ content: `${user.tag} sunucudan atıldı.` });
+    }).catch(() => {
+      interaction.reply({ content: 'Atma işlemi başarısız.' });
+    });
+  }
+
+  // Ban komutu
+  else if (commandName === 'ban') {
+    if (!interaction.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+      return interaction.reply({ content: 'Bunu yapmaya yetkin yok.', ephemeral: true });
+    }
+    const user = interaction.options.getUser('user');
+
+    interaction.guild.members.ban(user.id).then(() => {
+      interaction.reply({ content: `${user.tag} banlandı.` });
+    }).catch(() => {
+      interaction.reply({ content: 'Banlama işlemi başarısız.' });
+    });
+  }
+});
+
+client.login(process.env.TOKEN);
