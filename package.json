@@ -1,23 +1,19 @@
 {
   "name": "discord-bot",
   "version": "1.0.0",
-  "description": "Slash komutlu, veritabanlı Discord moderasyon botu",
+  "description": "Discord bot with moderation, registration, and ticket system",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
-  "keywords": [
-    "discord",
-    "bot",
-    "moderasyon",
-    "ticket",
-    "sqlite"
-  ],
   "author": "YU-GI",
   "license": "MIT",
+  "engines": {
+    "node": ">=16 <19"
+  },
   "dependencies": {
-    "better-sqlite3": "^8.3.0",
     "discord.js": "^14.13.0",
-    "dotenv": "^16.4.5"
+    "dotenv": "^16.4.5",
+    "sqlite3": "^5.1.6"
   }
 }
